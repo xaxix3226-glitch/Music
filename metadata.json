@@ -1,0 +1,6 @@
+{
+  "name": "Coda",
+  "description": "Quiet offline music player with artwork-driven colour, clean display titles, and full Kotlin, Jetpack Compose, and Media3 Android source.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
