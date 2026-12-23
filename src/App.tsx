@@ -274,6 +274,26 @@ export default function App() {
   const [eqSettings, setEqSettings] = useState<EqSettings>(() => loadEqSettings());
   const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
   const [gemState, setGemState] = useState<GemWeekState | null>(null);
+  // Kept apart from settings so it never ends up in a backup file.
+  const [geminiKey, setGeminiKey] = useState<string>(() => {
+    try {
+      return window.localStorage.getItem('coda_gemini_key') ?? '';
+    } catch {
+      return '';
+    }
+  });
+  const saveGeminiKey = useCallback((value: string) => {
+    const key = value.trim();
+    setGeminiKey(key);
+    try {
+      if (key) window.localStorage.setItem('coda_gemini_key', key);
+      else window.localStorage.removeItem('coda_gemini_key');
+    } catch {
+      // Storage unavailable: the key lasts for this session only.
+    }
+    // Clear the last error so Gem retries straight away with the new key.
+    setGemState((prev) => (prev ? { ...prev, lastError: null } : prev));
+  }, []);
   const [gemHydrated, setGemHydrated] = useState(false);
   const [libraryLoading, setLibraryLoading] = useState(true);
   const gemFetchingRef = useRef(false);
@@ -1981,7 +2001,10 @@ export default function App() {
       try {
         const res = await fetch('/api/gem/recommendations', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            ...(geminiKey ? { 'x-gemini-key': geminiKey } : {}),
+          },
           body: JSON.stringify({
             topSongs,
             excludeKeys: gemState?.seenSongKeys ?? [],
@@ -2042,7 +2065,7 @@ export default function App() {
       cancelled = true;
       window.removeEventListener('online', onOnline);
     };
-  }, [gemHydrated, tracks, playEvents, trackStats, gemState]);
+  }, [gemHydrated, tracks, playEvents, trackStats, gemState, geminiKey]);
 
   // Feature 5: 5-second Undo bar helper for Remove, Hide, and Delete (token-guarded so Undo never deletes)
   const scheduleUndoable = useCallback(
@@ -4575,6 +4598,8 @@ export default function App() {
         onClose={() => setSettingsOpen(false)}
         settings={settings}
         onUpdateSettings={updateSettings}
+        geminiKey={geminiKey}
+        onSaveGeminiKey={saveGeminiKey}
         eqEnabled={eqSettings.enabled}
         onToggleEq={(enabled) => {
           ensureAudioEngine();
