@@ -11,3 +11,7 @@ local.properties
 *.keystore
 google-services.json
 
+android/
+*.p12
+*.jks
+*.keystore

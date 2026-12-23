@@ -83,8 +83,9 @@ function pickSafeCover(
   return { coverColor: bg, coverAccent: ac };
 }
 
-function createGeminiClient(): GoogleGenAI | null {
-  const apiKey = process.env.GEMINI_API_KEY;
+function createGeminiClient(userKey?: string): GoogleGenAI | null {
+  // A key entered in Settings takes priority over the server's own key.
+  const apiKey = userKey?.trim() || process.env.GEMINI_API_KEY;
   if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') return null;
   return new GoogleGenAI({
     apiKey,
@@ -195,7 +196,7 @@ async function callGeminiOnce(ai: GoogleGenAI, topSongs: SongItem[], excludeList
 
 app.post('/api/gem/recommendations', async (req, res) => {
   try {
-    const ai = createGeminiClient();
+    const ai = createGeminiClient(req.get('x-gemini-key'));
     if (!ai) {
       res.status(503).json({
         error: 'Gemini API key is not configured on the server.',
