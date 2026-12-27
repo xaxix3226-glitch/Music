@@ -289,13 +289,6 @@ export interface EqSettings {
   virtualSurround: boolean;
 }
 
-export interface AndroidSourceFile {
-  path: string;
-  label: string;
-  language: 'kotlin' | 'xml' | 'toml' | 'markdown';
-  content: string;
-}
-
 export const PODCAST_THRESHOLD_SEC = 600; // 10 minutes
 export const PLAYBACK_SPEEDS = [0.75, 1, 1.25, 1.5, 1.75, 2] as const;
 export const IGNORE_SHORTER_OPTIONS: IgnoreShorterOption[] = [0, 2, 3, 4, 5, 6];

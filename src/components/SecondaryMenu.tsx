@@ -2,7 +2,6 @@ import { useEffect, useRef } from 'react';
 import type { AccentPalette, LibrarySort, SleepOption } from '../types/audio';
 import {
   IconCheck,
-  IconCode,
   IconFolder,
   IconMoon,
   IconMore,
@@ -27,7 +26,6 @@ interface SecondaryMenuProps {
   onAddFiles: () => void;
   onAddFolder: () => void;
   onClearImported: () => void;
-  onOpenAndroidSource: () => void;
 }
 
 const SORT_OPTIONS: { id: LibrarySort; label: string }[] = [
@@ -54,7 +52,6 @@ export function SecondaryMenu({
   onAddFiles,
   onAddFolder,
   onClearImported,
-  onOpenAndroidSource,
 }: SecondaryMenuProps) {
   const ref = useRef<HTMLDivElement | null>(null);
 
@@ -195,17 +192,6 @@ export function SecondaryMenu({
 
           <div className="my-1.5 h-px bg-white/[0.06]" />
 
-          <button
-            type="button"
-            onClick={() => {
-              onClose();
-              onOpenAndroidSource();
-            }}
-            className="coda-press flex w-full items-center gap-3 rounded-2xl px-3.5 py-2.5 text-left text-[14px] text-[#ECECEF] hover:bg-white/[0.08] cursor-pointer"
-          >
-            <IconCode size={19} className="text-[#A1A1AA]" />
-            <span className="whitespace-nowrap">Android Kotlin source</span>
-          </button>
         </div>
       )}
     </div>

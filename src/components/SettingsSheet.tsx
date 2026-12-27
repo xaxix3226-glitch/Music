@@ -12,7 +12,6 @@ import {
   IconBackup,
   IconChevronRight,
   IconClose,
-  IconCode,
   IconDownload,
   IconDuplicates,
   IconEqualizer,
@@ -58,7 +57,6 @@ interface SettingsSheetProps {
   onOpenStats: () => void;
   onExportBackup: () => void;
   onImportBackup: (file: File) => void;
-  onOpenAndroidSource: () => void;
   duplicateCount: number;
   hiddenCount: number;
   onRestoreHidden: () => void;
@@ -109,7 +107,6 @@ export function SettingsSheet({
   onOpenStats,
   onExportBackup,
   onImportBackup,
-  onOpenAndroidSource,
   duplicateCount,
   hiddenCount,
   onRestoreHidden,
@@ -683,20 +680,6 @@ export function SettingsSheet({
                   </label>
                 </div>
               </div>
-
-              <button
-                type="button"
-                onClick={onOpenAndroidSource}
-                className="coda-press flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left hover:bg-white/[0.04]"
-              >
-                <span className="flex items-center gap-3">
-                  <IconCode size={19} className="text-zinc-300" />
-                  <span className="text-[14px] font-medium text-zinc-100">
-                    Android Kotlin source
-                  </span>
-                </span>
-                <IconChevronRight size={16} className="text-zinc-400" />
-              </button>
             </div>
           </section>
         </div>
