@@ -12,7 +12,6 @@ import {
   IconBackup,
   IconChevronRight,
   IconClose,
-  IconCode,
   IconDownload,
   IconDuplicates,
   IconEqualizer,
@@ -58,10 +57,11 @@ interface SettingsSheetProps {
   onOpenStats: () => void;
   onExportBackup: () => void;
   onImportBackup: (file: File) => void;
-  onOpenAndroidSource: () => void;
   duplicateCount: number;
   hiddenCount: number;
   onRestoreHidden: () => void;
+  geminiKey: string;
+  onSaveGeminiKey: (key: string) => void;
 }
 
 function GlassSwitch({
@@ -107,10 +107,11 @@ export function SettingsSheet({
   onOpenStats,
   onExportBackup,
   onImportBackup,
-  onOpenAndroidSource,
   duplicateCount,
   hiddenCount,
   onRestoreHidden,
+  geminiKey,
+  onSaveGeminiKey,
 }: SettingsSheetProps) {
   const [pickingCrossfade, setPickingCrossfade] = useState(false);
   const [pickingIgnore, setPickingIgnore] = useState(false);
@@ -118,6 +119,8 @@ export function SettingsSheet({
   const [pickingDoublePress, setPickingDoublePress] = useState(false);
   const [pickingTriplePress, setPickingTriplePress] = useState(false);
   const [pickingStartScreen, setPickingStartScreen] = useState(false);
+  const [editingKey, setEditingKey] = useState(false);
+  const [keyDraft, setKeyDraft] = useState('');
 
   if (!open) return null;
 
@@ -562,6 +565,48 @@ export function SettingsSheet({
                   </p>
                 </div>
               </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setKeyDraft(geminiKey);
+                  setEditingKey((v) => !v);
+                }}
+                aria-expanded={editingKey}
+                className="coda-press mt-3 flex w-full items-center justify-between gap-3 text-left"
+              >
+                <span className="text-[14px] font-medium text-zinc-100">Gemini API key</span>
+                <span className="rounded-full bg-white/[0.08] px-3 py-1 text-[12px] text-[var(--accent)]">
+                  {geminiKey ? 'Saved' : 'Add'}
+                </span>
+              </button>
+              {editingKey && (
+                <form
+                  className="mt-3 flex gap-2"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    onSaveGeminiKey(keyDraft);
+                    setEditingKey(false);
+                  }}
+                >
+                  <input
+                    type="password"
+                    value={keyDraft}
+                    onChange={(e) => setKeyDraft(e.target.value)}
+                    placeholder="Paste your key"
+                    aria-label="Gemini API key"
+                    autoComplete="off"
+                    spellCheck={false}
+                    className="min-w-0 flex-1 rounded-full bg-white/[0.06] px-4 py-2 text-[13px] text-zinc-100 outline-none placeholder:text-zinc-500 focus:bg-white/[0.1]"
+                  />
+                  <button
+                    type="submit"
+                    className="coda-press rounded-full bg-[var(--accent)] px-4 py-2 text-[13px] font-medium text-[#111316]"
+                  >
+                    Save
+                  </button>
+                </form>
+              )}
             </div>
           </section>
 
@@ -635,20 +680,6 @@ export function SettingsSheet({
                   </label>
                 </div>
               </div>
-
-              <button
-                type="button"
-                onClick={onOpenAndroidSource}
-                className="coda-press flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left hover:bg-white/[0.04]"
-              >
-                <span className="flex items-center gap-3">
-                  <IconCode size={19} className="text-zinc-300" />
-                  <span className="text-[14px] font-medium text-zinc-100">
-                    Android Kotlin source
-                  </span>
-                </span>
-                <IconChevronRight size={16} className="text-zinc-400" />
-              </button>
             </div>
           </section>
         </div>

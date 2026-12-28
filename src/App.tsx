@@ -32,6 +32,10 @@ import { cleanTrackMetadata, formatTime } from './lib/metadataCleaner';
 import { extractAccentFromArtwork, paletteFromHex } from './lib/colorExtractor';
 import { detectFormatLabel, parseAudioTags, probeAudioDuration } from './lib/audioMetadata';
 import { createSampleTracks } from './lib/synthTracks';
+import { GoogleGenAI } from '@google/genai';
+import { recommendPlaylists } from './lib/gemRecommend';
+import { loadStoredSongs, syncStoredSongs } from './lib/libraryStore';
+import { blobToBase64, listNativeSongs, native, type NativeSong } from './lib/native';
 import {
   ARTWORK_CONFIDENCE_THRESHOLD,
   cacheArtworkOffline,
@@ -81,7 +85,6 @@ import { ArtworkStage } from './components/ArtworkStage';
 import { MiniPlayer } from './components/MiniPlayer';
 import { FullPlayerSheet } from './components/FullPlayerSheet';
 import { SecondaryMenu } from './components/SecondaryMenu';
-import { AndroidSourceModal } from './components/AndroidSourceModal';
 import { PlayPauseIcon } from './components/PlayPauseIcon';
 import { QueueSheet } from './components/QueueSheet';
 import { PodcastsView } from './components/PodcastsView';
@@ -215,6 +218,41 @@ interface PendingUndoState {
   commit: () => void;
 }
 
+/** Songs found on the Android device. Ids stay the same, so favourites and playlists keep them. */
+function deviceTracks(): Track[] {
+  const palette = ['#7faec4', '#86a38d', '#7e99c9', '#b390ab', '#7eb2a8', '#8db4c9'];
+  return listNativeSongs().map((song: NativeSong, i: number) => {
+    const folderPath = song.folder || '/Music';
+    const cleaned = cleanTrackMetadata({
+      fileName: song.fileName,
+      rawTitle: song.title,
+      rawArtist: song.artist,
+      rawAlbum: song.album,
+      folderPath,
+    });
+    return {
+      id: `device-${song.id}`,
+      fileName: song.fileName,
+      rawTitle: song.title || song.fileName,
+      rawArtist: song.artist || '<unknown>',
+      rawAlbum: song.album || '<unknown>',
+      ...cleaned,
+      duration: song.durationMs / 1000,
+      artworkUrl: song.hasArt ? `/device/art/${song.id}` : null,
+      hasArtwork: song.hasArt,
+      audioUrl: `/device/audio/${song.id}`,
+      source: 'library' as const,
+      formatLabel: song.fileName.split('.').pop()?.toUpperCase() ?? 'AUDIO',
+      fallbackAccent: palette[i % palette.length],
+      addedAt: song.addedMs,
+      modifiedAt: song.modifiedMs,
+      year: song.year || undefined,
+      folderPath,
+      fileSize: song.size,
+    };
+  });
+}
+
 export default function App() {
   const initialPrefs = useMemo(() => loadPrefs(), []);
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -238,6 +276,8 @@ export default function App() {
   const scrollIdleTimerRef = useRef<number | null>(null);
   const sleepFadingRef = useRef(false);
   const shufflePlayedRef = useRef<Set<string>>(new Set());
+  const historyRef = useRef<string[]>([]);
+  const contextIdsRef = useRef<string[]>([]);
   const hydratedRef = useRef(false);
   const crossfadeTimerRef = useRef<number | null>(null);
   const crossfadeTokenRef = useRef(0);
@@ -274,6 +314,26 @@ export default function App() {
   const [eqSettings, setEqSettings] = useState<EqSettings>(() => loadEqSettings());
   const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
   const [gemState, setGemState] = useState<GemWeekState | null>(null);
+  // Kept apart from settings so it never ends up in a backup file.
+  const [geminiKey, setGeminiKey] = useState<string>(() => {
+    try {
+      return window.localStorage.getItem('coda_gemini_key') ?? '';
+    } catch {
+      return '';
+    }
+  });
+  const saveGeminiKey = useCallback((value: string) => {
+    const key = value.trim();
+    setGeminiKey(key);
+    try {
+      if (key) window.localStorage.setItem('coda_gemini_key', key);
+      else window.localStorage.removeItem('coda_gemini_key');
+    } catch {
+      // Storage unavailable: the key lasts for this session only.
+    }
+    // Clear the last error so Gem retries straight away with the new key.
+    setGemState((prev) => (prev ? { ...prev, lastError: null } : prev));
+  }, []);
   const [gemHydrated, setGemHydrated] = useState(false);
   const [libraryLoading, setLibraryLoading] = useState(true);
   const gemFetchingRef = useRef(false);
@@ -313,7 +373,6 @@ export default function App() {
   const [ignoreSheetOpen, setIgnoreSheetOpen] = useState(false);
   const [podcastPromptOpen, setPodcastPromptOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
-  const [sourceOpen, setSourceOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
@@ -416,6 +475,7 @@ export default function App() {
       loadLoudnessCache(),
       loadResumeState(),
       loadGemState(),
+      loadStoredSongs(),
     ]).then(
       ([
         savedPl,
@@ -430,6 +490,7 @@ export default function App() {
         savedLoudness,
         savedResume,
         savedGem,
+        storedSongs,
       ]) => {
         if (!mounted) return;
         setPlaylists(savedPl);
@@ -447,7 +508,9 @@ export default function App() {
         setLibraryLoading(false);
         window.clearTimeout(maxCapTimer);
 
-        const hydrated = samples.map((t) => {
+        // Demo songs only show while there is no real music.
+        const own = [...deviceTracks(), ...storedSongs];
+        const hydrated = (own.length > 0 ? own : samples).map((t) => {
           const cached = savedArt[t.id];
           if (cached) {
             return { ...t, artworkUrl: cached, hasArtwork: true, artworkScale: undefined };
@@ -1261,8 +1324,8 @@ export default function App() {
         pendingAutoPlayRef.current &&
         settings.crossfadeEnabled &&
         standby &&
-        !standby.paused &&
-        standby.dataset.trackId !== currentTrack.id;
+        !audio.paused &&
+        !audio.ended;
 
       if (doCrossfade && standby) {
         // Cancel any previous crossfade timer so two songs can never stay playing
@@ -1274,7 +1337,7 @@ export default function App() {
         const prevDeck = activeDeckRef.current;
         activeDeckRef.current = prevDeck === 'a' ? 'b' : 'a';
         const incoming = getActiveAudio();
-        const outgoing = standby;
+        const outgoing = audio;
         if (!incoming) return;
 
         incoming.src = currentTrack.audioUrl;
@@ -1397,7 +1460,7 @@ export default function App() {
     (track: Track, resumeSec?: number) => {
       ensureAudioEngine();
       if (track.id === currentTrackId) {
-        const audio = audioRef.current;
+        const audio = getActiveAudio();
         if (!audio) return;
         if (typeof resumeSec === 'number') {
           setCurrentTime(resumeSec);
@@ -1413,6 +1476,9 @@ export default function App() {
       }
       pendingResumeRef.current = typeof resumeSec === 'number' ? resumeSec : null;
       pendingAutoPlayRef.current = true;
+      if (currentTrackId) historyRef.current.push(currentTrackId);
+      // Picking a song outside the playing playlist leaves that playlist.
+      if (!contextIdsRef.current.includes(track.id)) contextIdsRef.current = [];
       setCurrentTrackId(track.id);
     },
     [currentTrackId, currentTrack, currentTime, ensureAudioEngine, persistPodcastPos, resumePlayback]
@@ -1463,6 +1529,10 @@ export default function App() {
       }
 
       flushListenStats(true);
+      if (currentTrackId) {
+        historyRef.current.push(currentTrackId);
+        if (historyRef.current.length > 200) historyRef.current.shift();
+      }
 
       if (currentTrack && currentTrack.duration >= PODCAST_THRESHOLD_SEC) {
         persistPodcastPos(currentTrack.id, fromEnded ? 0 : currentTime);
@@ -1479,12 +1549,41 @@ export default function App() {
         }
       }
 
+      const context = contextIdsRef.current
+        .map((id) => tracks.find((t) => t.id === id))
+        .filter((t): t is Track => Boolean(t));
       const pool =
-        hidePodcasts && tracks.some((t) => t.duration < PODCAST_THRESHOLD_SEC)
-          ? tracks.filter((t) => t.duration < PODCAST_THRESHOLD_SEC)
-          : tracks;
+        context.length > 0
+          ? context
+          : hidePodcasts && tracks.some((t) => t.duration < PODCAST_THRESHOLD_SEC)
+            ? tracks.filter((t) => t.duration < PODCAST_THRESHOLD_SEC)
+            : tracks;
 
       const idx = pool.findIndex((t) => t.id === currentTrackId);
+
+      const stopAtEnd = () => {
+        const el = getActiveAudio();
+        el?.pause();
+        pendingAutoPlayRef.current = false;
+        setIsPlaying(false);
+        if (el) el.currentTime = 0;
+        setCurrentTime(0);
+        syncMediaSessionPlayback(false, 0, duration);
+      };
+
+      // A playlist has finished once its queue is used up.
+      if (context.length > 0 && fromEnded) {
+        if (repeatMode === 'off') {
+          shufflePlayedRef.current.clear();
+          stopAtEnd();
+          return;
+        }
+        const list = shuffle ? [...context].sort(() => Math.random() - 0.5) : context;
+        setUpNextIds(list.slice(1).map((t) => t.id));
+        pendingAutoPlayRef.current = true;
+        setCurrentTrackId(list[0].id);
+        return;
+      }
 
       // Feature 9: Smart shuffle (play every song once before repeating, avoid same artist twice in a row)
       if (shuffle && pool.length > 1) {
@@ -1493,6 +1592,10 @@ export default function App() {
           let unplayed = pool.filter((t) => !shufflePlayedRef.current.has(t.id));
           if (unplayed.length === 0) {
             shufflePlayedRef.current.clear();
+            if (fromEnded && repeatMode === 'off') {
+              stopAtEnd();
+              return;
+            }
             if (currentTrackId) shufflePlayedRef.current.add(currentTrackId);
             unplayed = pool.filter((t) => t.id !== currentTrackId);
           }
@@ -1518,10 +1621,7 @@ export default function App() {
 
       const isLast = idx >= pool.length - 1;
       if (fromEnded && isLast && repeatMode === 'off') {
-        pendingAutoPlayRef.current = false;
-        setIsPlaying(false);
-        setCurrentTime(0);
-        syncMediaSessionPlayback(false, 0, duration);
+        stopAtEnd();
         return;
       }
 
@@ -1556,8 +1656,9 @@ export default function App() {
     if (tracks.length === 0) return;
     if (currentTime > 3) {
       setCurrentTime(0);
-      if (audioRef.current && !currentTrack?.virtualLoop) {
-        audioRef.current.currentTime = 0;
+      const el = getActiveAudio();
+      if (el && !currentTrack?.virtualLoop) {
+        el.currentTime = 0;
       }
       return;
     }
@@ -1565,6 +1666,14 @@ export default function App() {
       hidePodcasts && tracks.some((t) => t.duration < PODCAST_THRESHOLD_SEC)
         ? tracks.filter((t) => t.duration < PODCAST_THRESHOLD_SEC)
         : tracks;
+    while (historyRef.current.length > 0) {
+      const last = historyRef.current.pop()!;
+      if (last !== currentTrackId && tracks.some((t) => t.id === last)) {
+        pendingAutoPlayRef.current = true;
+        setCurrentTrackId(last);
+        return;
+      }
+    }
     const idx = pool.findIndex((t) => t.id === currentTrackId);
     const prevIdx = (idx - 1 + pool.length) % pool.length;
     pendingAutoPlayRef.current = true;
@@ -1576,14 +1685,15 @@ export default function App() {
       const targetDur = duration || currentTrack?.duration || 0;
       const clamped = Math.max(0, Math.min(targetDur, time));
       setCurrentTime(clamped);
-      if (audioRef.current && !currentTrack?.virtualLoop) {
-        audioRef.current.currentTime = clamped;
+      const el = getActiveAudio();
+      if (el && !currentTrack?.virtualLoop) {
+        el.currentTime = clamped;
       }
       if (currentTrack && currentTrack.duration >= PODCAST_THRESHOLD_SEC) {
         persistPodcastPos(currentTrack.id, clamped);
       }
       syncMediaSessionPlayback(
-        Boolean(audioRef.current && !audioRef.current.paused),
+        Boolean(el && !el.paused),
         clamped,
         targetDur
       );
@@ -1748,6 +1858,136 @@ export default function App() {
     return () => document.removeEventListener('visibilitychange', onVisible);
   }, [isPlaying]);
 
+  // Songs you add stay after a restart.
+  useEffect(() => {
+    if (libraryLoading || !hydratedRef.current) return;
+    syncStoredSongs(rawTracks, () => showToast('Not enough space to keep every added song'));
+  }, [rawTracks, libraryLoading, showToast]);
+
+  const refreshDeviceSongs = useCallback(() => {
+    const found = deviceTracks();
+    setTracks((prev) => {
+      const others = prev.filter((t) => !t.id.startsWith('device-') && t.source !== 'sample');
+      if (found.length + others.length === 0) return prev;
+      return [...found, ...others];
+    });
+    setCurrentTrackId((id) => (id && !id.startsWith('sample') ? id : found[0]?.id ?? id));
+  }, []);
+
+  const addFolder = useCallback(() => {
+    const bridge = native();
+    if (!bridge) folderInputRef.current?.click();
+    else if (bridge.hasLibraryAccess()) {
+      refreshDeviceSongs();
+      showToast('Device music refreshed');
+    } else bridge.requestLibraryAccess();
+  }, [refreshDeviceSongs, showToast]);
+
+  // Keep the notification and lock screen in step with the player.
+  useEffect(() => {
+    const bridge = native();
+    if (!bridge || !currentTrack) return;
+    const send = () => {
+      const el = getActiveAudio();
+      const next = tracks.find((t) => t.id === upNextIds[0]);
+      bridge.updatePlayback(
+        JSON.stringify({
+          title: currentTrack.title,
+          artist: currentTrack.artist,
+          album: currentTrack.album,
+          next: next?.title ?? '',
+          artId: currentTrack.id.startsWith('device-') ? currentTrack.id.slice(7) : '',
+          playing: isPlaying,
+          position: el?.currentTime ?? 0,
+          duration: currentTrack.duration,
+          speed: playbackSpeed,
+          resumeOnBluetooth: settings.resumeOnBluetoothConnect,
+        })
+      );
+    };
+    send();
+    const id = window.setInterval(send, 5000);
+    return () => window.clearInterval(id);
+  }, [currentTrack, isPlaying, upNextIds, tracks, playbackSpeed, settings.resumeOnBluetoothConnect, getActiveAudio]);
+
+  const unpluggedRef = useRef(false);
+  useEffect(() => {
+    window.__codaMedia = (action, value) => {
+      if (action === 'play') resumePlayback();
+      else if (action === 'pause') pausePlayback();
+      else if (action === 'toggle') togglePlayPause();
+      else if (action === 'next') handleNext(false);
+      else if (action === 'previous') handlePrev();
+      else if (action === 'seek' && typeof value === 'number') handleSeek(value);
+      else if (action === 'unplugged' && isPlaying) {
+        unpluggedRef.current = true;
+        pausePlayback();
+      } else if (action === 'bluetooth' && unpluggedRef.current && settings.resumeOnBluetoothConnect) {
+        unpluggedRef.current = false;
+        resumePlayback();
+      }
+    };
+    window.__codaLibraryChanged = refreshDeviceSongs;
+    return () => {
+      delete window.__codaMedia;
+      delete window.__codaLibraryChanged;
+    };
+  }, [
+    isPlaying,
+    settings.resumeOnBluetoothConnect,
+    resumePlayback,
+    pausePlayback,
+    togglePlayPause,
+    handleNext,
+    handlePrev,
+    handleSeek,
+    refreshDeviceSongs,
+  ]);
+
+  // Android Back closes whatever is on top before leaving the app.
+  useEffect(() => {
+    window.__codaBack = () => {
+      // Innermost first.
+      const layers: [unknown, () => void][] = [
+        [confirmState, () => setConfirmState(null)],
+        [trimTrack, () => setTrimTrack(null)],
+        [editSongTrack, () => setEditSongTrack(null)],
+        [batchRenameOpen, () => setBatchRenameOpen(false)],
+        [addSongsTarget, () => setAddSongsTarget(null)],
+        [newPlaylistPromptOpen, () => setNewPlaylistPromptOpen(false)],
+        [renamePlaylistTarget, () => setRenamePlaylistTarget(null)],
+        [autoPlaylistTracks, () => setAutoPlaylistTracks(null)],
+        [autoPlaylistPromptOpen, () => setAutoPlaylistPromptOpen(false)],
+        [songMenuTrack, () => setSongMenuTrack(null)],
+        [playlistMenuTarget, () => setPlaylistMenuTarget(null)],
+        [multiMenuOpen, () => setMultiMenuOpen(false)],
+        [suggestedSongsOpen, () => setSuggestedSongsOpen(false)],
+        [sortSheetOpen, () => setSortSheetOpen(false)],
+        [ignoreSheetOpen, () => setIgnoreSheetOpen(false)],
+        [sleepSheetOpen, () => setSleepSheetOpen(false)],
+        [podcastPromptOpen, () => setPodcastPromptOpen(false)],
+        [menuOpen, () => setMenuOpen(false)],
+        [lyricsOpen, () => setLyricsOpen(false)],
+        [queueOpen, () => setQueueOpen(false)],
+        [eqOpen, () => setEqOpen(false)],
+        [soundCapsuleOpen, () => setSoundCapsuleOpen(false)],
+        [statsOpen, () => setStatsOpen(false)],
+        [duplicatesOpen, () => setDuplicatesOpen(false)],
+        [settingsOpen, () => setSettingsOpen(false)],
+        [fullOpen, () => setFullOpen(false)],
+        [selectMode, () => { setSelectMode(false); setSelectedIds(new Set()); }],
+        [searchOpen, () => setSearchOpen(false)],
+        [openPlaylistId, () => setOpenPlaylistId(null)],
+      ];
+      const top = layers.find(([open]) => Boolean(open));
+      top?.[1]();
+      return Boolean(top);
+    };
+    return () => {
+      delete window.__codaBack;
+    };
+  });
+
   // Keep runHeadsetAction referenced for future MediaSession hardware key events
   useEffect(() => {
     const win = window as unknown as { __codaHeadsetPress?: (taps: 2 | 3) => void };
@@ -1764,7 +2004,7 @@ export default function App() {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
-      if (sourceOpen || lyricsOpen || eqOpen || confirmState || queueOpen || ignoreSheetOpen || sleepSheetOpen || podcastPromptOpen || newPlaylistPromptOpen || autoPlaylistPromptOpen || Boolean(autoPlaylistTracks) || Boolean(addSongsTarget) || settingsOpen || duplicatesOpen || statsOpen || soundCapsuleOpen || Boolean(editSongTrack) || suggestedSongsOpen || sortSheetOpen || batchRenameOpen || Boolean(trimTrack)) return;
+      if (lyricsOpen || eqOpen || confirmState || queueOpen || ignoreSheetOpen || sleepSheetOpen || podcastPromptOpen || newPlaylistPromptOpen || autoPlaylistPromptOpen || Boolean(autoPlaylistTracks) || Boolean(addSongsTarget) || settingsOpen || duplicatesOpen || statsOpen || soundCapsuleOpen || Boolean(editSongTrack) || suggestedSongsOpen || sortSheetOpen || batchRenameOpen || Boolean(trimTrack)) return;
 
       if (e.code === 'Space') {
         e.preventDefault();
@@ -1786,7 +2026,6 @@ export default function App() {
     togglePlayPause,
     handleNext,
     handlePrev,
-    sourceOpen,
     lyricsOpen,
     eqOpen,
     confirmState,
@@ -1832,6 +2071,11 @@ export default function App() {
   const handleShareTrack = useCallback(
     async (track: Track) => {
       const text = `${track.artist} — ${track.title}`;
+      const bridge = native();
+      if (bridge) {
+        bridge.shareText(text);
+        return;
+      }
       try {
         if (navigator.share) {
           await navigator.share({ title: track.title, text });
@@ -1979,14 +2223,22 @@ export default function App() {
 
       gemFetchingRef.current = true;
       try {
-        const res = await fetch('/api/gem/recommendations', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            topSongs,
-            excludeKeys: gemState?.seenSongKeys ?? [],
-          }),
-        });
+        const input = { topSongs, excludeKeys: gemState?.seenSongKeys ?? [] };
+        let res: Response;
+        if (native()) {
+          if (!geminiKey) throw new Error('Add a Gemini API key in Settings');
+          const result = await recommendPlaylists(new GoogleGenAI({ apiKey: geminiKey }), input);
+          res = new Response(JSON.stringify(result.body), { status: result.status });
+        } else {
+          res = await fetch('/api/gem/recommendations', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              ...(geminiKey ? { 'x-gemini-key': geminiKey } : {}),
+            },
+            body: JSON.stringify(input),
+          });
+        }
         if (!res.ok) {
           const errJson = await res.json().catch(() => ({}));
           throw new Error(String(errJson?.error || `HTTP ${res.status}`));
@@ -2042,7 +2294,7 @@ export default function App() {
       cancelled = true;
       window.removeEventListener('online', onOnline);
     };
-  }, [gemHydrated, tracks, playEvents, trackStats, gemState]);
+  }, [gemHydrated, tracks, playEvents, trackStats, gemState, geminiKey]);
 
   // Feature 5: 5-second Undo bar helper for Remove, Hide, and Delete (token-guarded so Undo never deletes)
   const scheduleUndoable = useCallback(
@@ -2199,6 +2451,14 @@ export default function App() {
     };
     const json = JSON.stringify(payload, null, 2);
     const filename = `coda-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    const bridge = native();
+    if (bridge) {
+      const data = await blobToBase64(new Blob([json], { type: 'application/json' }));
+      showToast(
+        bridge.saveFile(filename, 'application/json', data) ? 'Backup saved to Downloads' : 'Could not save backup'
+      );
+      return;
+    }
 
     try {
       const picker = (window as unknown as {
@@ -3033,9 +3293,8 @@ export default function App() {
                 onOpenSettings={() => setSettingsOpen(true)}
                 onOpenSleepSheet={() => setSleepSheetOpen(true)}
                 onAddFiles={() => fileInputRef.current?.click()}
-                onAddFolder={() => folderInputRef.current?.click()}
+                onAddFolder={addFolder}
                 onClearImported={resetToSamples}
-                onOpenAndroidSource={() => setSourceOpen(true)}
               />
             </div>
           </header>
@@ -3157,6 +3416,7 @@ export default function App() {
                 onPlayQueue={(queueTracks, label) => {
                   if (queueTracks.length === 0) return;
                   const [first, ...rest] = queueTracks;
+                  contextIdsRef.current = queueTracks.map((t) => t.id);
                   setUpNextIds(rest.map((t) => t.id));
                   playTrack(first);
                   if (label) showToast(`Playing ${label}`);
@@ -3722,12 +3982,8 @@ export default function App() {
           onOpenSleepSheet={() => setSleepSheetOpen(true)}
           onFindArtwork={() => runArtworkLookup([currentTrack], false)}
           onFindLyrics={() => runLyricsLookup([currentTrack], false)}
-          onOpenAndroidSource={() => {
-            setFullOpen(false);
-            setSourceOpen(true);
-          }}
-          onTriggerAddFiles={() => fileInputRef.current?.click()}
-          onTriggerAddFolder={() => folderInputRef.current?.click()}
+            onTriggerAddFiles={() => fileInputRef.current?.click()}
+          onTriggerAddFolder={addFolder}
         />
       )}
 
@@ -4107,6 +4363,7 @@ export default function App() {
                 disabled={plTracks.length === 0}
                 onClick={() => {
                   if (plTracks.length > 0) {
+                    contextIdsRef.current = plTracks.map((t) => t.id);
                     setUpNextIds(plTracks.slice(1).map((t) => t.id));
                     playTrack(plTracks[0]);
                   }
@@ -4461,6 +4718,12 @@ export default function App() {
               }, 800);
             };
             window.addEventListener('focus', onFocus, { once: true });
+            if (native()) {
+              addFolder();
+              folderPickerForAddSongsRef.current = null;
+              resolve([]);
+              return;
+            }
             folderInputRef.current?.click();
           })
         }
@@ -4550,6 +4813,7 @@ export default function App() {
         }
         onPlay={(list) => {
           if (list.length > 0) {
+            contextIdsRef.current = list.map((t) => t.id);
             setUpNextIds(list.slice(1).map((t) => t.id));
             playTrack(list[0]);
             setAutoPlaylistTracks(null);
@@ -4575,6 +4839,8 @@ export default function App() {
         onClose={() => setSettingsOpen(false)}
         settings={settings}
         onUpdateSettings={updateSettings}
+        geminiKey={geminiKey}
+        onSaveGeminiKey={saveGeminiKey}
         eqEnabled={eqSettings.enabled}
         onToggleEq={(enabled) => {
           ensureAudioEngine();
@@ -4594,10 +4860,6 @@ export default function App() {
         }}
         onExportBackup={handleExportBackup}
         onImportBackup={handleImportBackup}
-        onOpenAndroidSource={() => {
-          setSettingsOpen(false);
-          setSourceOpen(true);
-        }}
         duplicateCount={duplicateGroups.length}
         hiddenCount={hiddenTrackIds.length}
         onRestoreHidden={() => {
@@ -4752,11 +5014,6 @@ export default function App() {
       />
 
       {/* Android Kotlin + Compose + Media3 Source Modal */}
-      <AndroidSourceModal
-        open={sourceOpen}
-        accent={accent}
-        onClose={() => setSourceOpen(false)}
-      />
     </div>
   );
 }

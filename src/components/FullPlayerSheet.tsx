@@ -14,7 +14,6 @@ import {
   IconArtwork,
   IconBack15,
   IconChevronDown,
-  IconCode,
   IconEdit,
   IconEqualizer,
   IconFolder,
@@ -73,7 +72,6 @@ interface FullPlayerSheetProps {
   onOpenSleepSheet: () => void;
   onFindArtwork: () => void;
   onFindLyrics: () => void;
-  onOpenAndroidSource: () => void;
   onTriggerAddFiles: () => void;
   onTriggerAddFolder: () => void;
 }
@@ -122,7 +120,6 @@ export function FullPlayerSheet({
   onOpenSleepSheet,
   onFindArtwork,
   onFindLyrics,
-  onOpenAndroidSource,
   onTriggerAddFiles,
   onTriggerAddFolder,
 }: FullPlayerSheetProps) {
@@ -677,17 +674,6 @@ export function FullPlayerSheet({
                     <span className="whitespace-nowrap">Open folder</span>
                   </button>
 
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMenuOpen(false);
-                      onOpenAndroidSource();
-                    }}
-                    className="coda-press flex w-full items-center gap-3 rounded-2xl px-3 py-2.5 text-left text-[14px] text-[#ECECEF] hover:bg-white/[0.08] cursor-pointer"
-                  >
-                    <IconCode size={19} className="text-[#A1A1AA]" />
-                    <span className="whitespace-nowrap">Android Kotlin source</span>
-                  </button>
                 </div>
               )}
             </div>

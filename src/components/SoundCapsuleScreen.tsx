@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { blobToBase64, native } from '../lib/native';
 import type { AccentPalette, PlayEvent, Track } from '../types/audio';
 import { ArtworkStage } from './ArtworkStage';
 import {
@@ -334,6 +335,12 @@ export function SoundCapsuleScreen({
       const file = new File([blob], `coda-sound-capsule-${activeMonth}.png`, {
         type: 'image/png',
       });
+
+      const bridge = native();
+      if (bridge) {
+        bridge.shareFile(file.name, 'image/png', await blobToBase64(blob));
+        return;
+      }
 
       const nav = navigator as Navigator & {
         canShare?: (data?: ShareData) => boolean;

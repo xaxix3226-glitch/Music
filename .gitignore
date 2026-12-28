@@ -11,3 +11,10 @@ local.properties
 *.keystore
 google-services.json
 
+android/app/src/main/assets/
+android/app/build/
+android/build/
+android/.gradle/
+*.p12
+*.jks
+*.keystore
